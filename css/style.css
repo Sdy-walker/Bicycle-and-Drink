@@ -1,0 +1,13 @@
+body {
+    background-color: #1a202c; color: #fff; font-family: sans-serif; padding: 20px;
+}
+#my-hand {
+    display: flex; gap: 10px; margin-top: 10px;
+}
+.card {
+    width: 80px; height: 110px; background: #2d3748; 
+    border: 3px solid #fff; border-radius: 8px;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    cursor: pointer; text-align: center;
+}
+.card:hover { background: #4a5568; }
