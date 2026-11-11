@@ -1,0 +1,12 @@
+{
+  "name": "bicycle-and-drink",
+  "version": "1.0.0",
+  "description": "친구와 함께 자전거를 훔치고(?), 술을 마셔보세요! 2~6인 협력형/대립형 카드 보드게임",
+  "type": "module",
+  "private": true,
+  "license": "GPL-3.0",
+  "scripts": {
+    "start": "python3 -m http.server 8000",
+    "test": "node --test tests/*.test.js"
+  }
+}
