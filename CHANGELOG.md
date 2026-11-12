@@ -3,6 +3,22 @@
 버전 규칙은 [유의적 버전](https://semver.org/lang/ko/)을 따릅니다. 각 버전은 같은 이름의 git 태그로 남아 있어
 `git checkout v0.1.0`처럼 예전 상태를 그대로 꺼내 볼 수 있습니다.
 
+## [1.1.0] - 2026-11-12
+
+대립형을 여러 기기에서 동시에 즐기는 온라인 1:1 매칭. 기존 협력형·한 기기 대립형은 그대로입니다.
+
+### 추가
+- 대립형 「온라인 1:1」: 링크로 들어와 「상대 찾기」를 누르면 기다리던 사람 중 무작위 한 명과 매칭
+- 게임 서버 `server/` (Node.js + WebSocket). 브라우저와 같은 `js/engine.js`로 서버가 규칙을 판정하고, 상대 손패와 덱 내용은 보내지 않음
+- 턴 제한 시간 45초(한 번은 자동 진행, 연속 두 번이면 기권), 연결이 끊기면 30초 유예, 새로고침·재접속 시 이어 받기
+- 과부하 보호: 전체/IP당 접속 수 상한, 메시지 크기·속도 제한, 대기열·방 수 상한과 혼잡 응답, 죽은 연결 정리, 느린 수신자 차단, 종료 신호 시 정리 후 종료
+- `/healthz` 상태 확인, `Dockerfile`, 부하 시험 도구 `tools/loadtest.js`
+- 서버 통합 테스트 9개 (`tests/server.test.js`)
+
+### 변경
+- `npm start`가 게임 서버를 띄움 (정적 파일만 볼 때는 `npm run start:static`)
+- 의존성 `ws` 추가 (서버 전용, 브라우저 코드는 여전히 빌드 없음)
+
 ## [1.0.0] - 2026-11-11
 
 정식 룰 구현과 전면 리디자인.
@@ -36,5 +52,6 @@
 - 1인용 테스트 화면: 덱에서 카드를 한 장씩 뽑아 손패에 추가
 - 손패의 카드를 누르면 알림창과 함께 제거
 
+[1.1.0]: https://github.com/Sdy-walker/Bicycle-and-Drink/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/Sdy-walker/Bicycle-and-Drink/compare/v0.1.0...v1.0.0
 [0.1.0]: https://github.com/Sdy-walker/Bicycle-and-Drink/releases/tag/v0.1.0

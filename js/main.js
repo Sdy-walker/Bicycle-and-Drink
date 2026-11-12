@@ -2,7 +2,8 @@
 
 import { SLOT_BY_ID, SPECIALS, RULES } from './constants.js';
 import { createGame, currentPlayer, drawCard, placeCard, discardCard, legalSlots } from './engine.js';
-import { renderSetup, renderGame, renderOverlay, esc } from './ui.js';
+import { renderSetup, renderGame, renderLobby, renderOverlay, esc } from './ui.js';
+import { connect, hydrate, savedToken } from './online.js';
 
 const SETTINGS_KEY = 'bicycle-and-drink:settings';
 const FLASH_MS = matchMedia('(prefers-reduced-motion: reduce)').matches ? 500 : 950;
@@ -13,13 +14,14 @@ const toastRoot = document.getElementById('toast-root');
 
 const view = {
   screen: 'setup',
-  setup: { mode: 'coop', count: 3, names: [], sharedTokens: false, hideHands: true, ...loadSettings() },
+  setup: { mode: 'coop', count: 3, names: [], sharedTokens: false, hideHands: true, online: false, ...loadSettings() },
   game: null,
   selected: null, // 대립형: 고른 손패 카드 id
   flash: null, // 성공/꽝/봉쇄 연출 중인 칸
   cover: false, // 대립형: 기기 넘기기 가림막
   modal: null,
   log: [],
+  online: null, // 온라인 대전 중일 때: { status, seat, deadline, opponentConnected, pending }
 };
 
 function loadSettings() {
@@ -43,14 +45,15 @@ let lastOverlay = '';
 /** 다시 그려도 키보드 초점이 같은 버튼에 남도록, 버튼을 가리키는 선택자를 만든다 */
 function focusKey(el) {
   if (!el?.dataset?.action || !app.contains(el)) return null;
-  const extra = ['card', 'slot', 'mode', 'shared', 'delta', 'modal']
+  const extra = ['card', 'slot', 'mode', 'shared', 'delta', 'modal', 'online']
     .filter((k) => el.dataset[k] != null).map((k) => `[data-${k}="${el.dataset[k]}"]`).join('');
   return `[data-action="${el.dataset.action}"]${extra}`;
 }
 
 function render() {
   const key = focusKey(document.activeElement);
-  app.innerHTML = view.screen === 'setup' ? renderSetup(view) : renderGame(view);
+  app.innerHTML = view.screen === 'setup' ? renderSetup(view) : view.screen === 'lobby' ? renderLobby(view) : renderGame(view);
+  tickTimer();
   if (key) app.querySelector(key)?.focus({ preventScroll: true });
   const overlay = renderOverlay(view);
   if (overlay !== lastOverlay) {
@@ -118,6 +121,8 @@ function report(events) {
       view.log.unshift(`${name(e.player)} — 카드 1장 버림`);
     } else if (e.type === 'reshuffle') {
       view.log.unshift('버린 카드를 섞어 덱을 다시 만들었습니다');
+    } else if (e.type === 'timeout') {
+      view.log.unshift(`${name(e.player)} — 시간 초과, 자동으로 진행`);
     }
   }
 }
@@ -154,26 +159,168 @@ function act(run, { slotId = null, card = null } = {}) {
   setTimeout(after, FLASH_MS);
 }
 
+// ───────────────────────── 온라인 대전 ─────────────────────────
+
+let conn = null;
+let flashTimer = null;
+
+function startOnline() {
+  saveSettings();
+  const name = (view.setup.names[0] ?? '').trim() || '플레이어';
+  conn?.close();
+  view.game = null;
+  view.log = [];
+  view.selected = null;
+  view.flash = null;
+  view.cover = false;
+  view.screen = 'lobby';
+  view.online = { status: 'connecting', seat: -1, deadline: 0, opponentConnected: true, pending: false, queued: false };
+  conn = connect({ name, onMessage: onServerMessage, onStatus: onConnectionStatus });
+  render();
+}
+
+function stopOnline() {
+  conn?.close();
+  conn = null;
+  clearTimeout(flashTimer);
+  view.online = null;
+  view.game = null;
+  view.flash = null;
+  view.screen = 'setup';
+}
+
+function onConnectionStatus(status) {
+  if (!view.online) return;
+  view.online.status = status;
+  if (status === 'reconnecting') view.online.pending = false;
+  render();
+}
+
+function onServerMessage(msg) {
+  const o = view.online;
+  if (!o) return;
+  switch (msg.t) {
+    case 'queued':
+      o.queued = true;
+      view.game = null;
+      view.screen = 'lobby';
+      break;
+    case 'start':
+      o.seat = msg.seat;
+      o.queued = false;
+      view.log = [];
+      break;
+    case 'state':
+      return applyServerState(msg);
+    case 'opponent':
+      o.opponentConnected = msg.connected;
+      toast(msg.connected ? '상대가 다시 연결되었습니다.' : `상대의 연결이 끊겼습니다. ${Math.round(msg.graceMs / 1000)}초 동안 기다립니다.`, msg.connected ? 'good' : 'bad');
+      break;
+    case 'error':
+      o.pending = false;
+      toast(msg.message, 'bad');
+      break;
+    case 'busy':
+      o.status = 'busy';
+      o.message = msg.message;
+      view.screen = 'lobby';
+      break;
+    case 'gone': // 이어 받으려던 게임이 이미 끝났다
+      stopOnline();
+      toast('이전 게임은 이미 종료되었습니다.');
+      break;
+    case 'replaced':
+      stopOnline();
+      toast('다른 창에서 이 게임을 이어서 하고 있습니다.');
+      break;
+    default:
+      return;
+  }
+  render();
+}
+
+/** 서버가 확정한 상태를 받아 화면에 반영한다. 칸에 변화가 있으면 로컬 대전과 같은 연출을 보여준다 */
+function applyServerState(msg) {
+  const o = view.online;
+  const prev = view.game;
+  view.game = hydrate(msg.state);
+  view.screen = 'game';
+  view.selected = null;
+  o.pending = false;
+  o.opponentConnected = msg.opponentConnected;
+  o.deadline = msg.turnMs ? Date.now() + msg.turnMs : 0;
+  report(msg.events);
+
+  const hit = msg.events.find((e) => ['success', 'bust', 'block'].includes(e.type));
+  const placed = msg.events.find((e) => e.type === 'place');
+  clearTimeout(flashTimer);
+  view.flash = null;
+  if (hit && prev) {
+    view.flash = {
+      slot: hit.slot,
+      status: hit.type,
+      cards: hit.type === 'block' || !placed ? [] : [...prev.slots[hit.slot].cards, placed.card],
+    };
+    flashTimer = setTimeout(() => { view.flash = null; render(); }, FLASH_MS);
+  }
+  render();
+  if (!prev) window.scrollTo(0, 0);
+}
+
+function sendMove(msg) {
+  const o = view.online;
+  const g = view.game;
+  if (o.pending || view.flash || g.phase === 'over' || g.turn !== o.seat) return;
+  if (!conn.send(msg)) return toast('연결이 끊겼습니다. 다시 연결하는 중입니다.', 'bad');
+  o.pending = true;
+  view.selected = null;
+  render();
+}
+
+/** 남은 시간 표시만 따로 갱신한다 (전체를 다시 그리지 않는다) */
+function tickTimer() {
+  const el = app.querySelector('[data-timer]');
+  if (!el || !view.online?.deadline) return;
+  const left = Math.max(0, Math.ceil((view.online.deadline - Date.now()) / 1000));
+  el.textContent = `${left}초`;
+  el.classList.toggle('is-low', left <= 10);
+}
+setInterval(tickTimer, 500);
+
 const actions = {
   'set-mode': (el) => { view.setup.mode = el.dataset.mode; },
   'set-difficulty': (el) => { view.setup.sharedTokens = el.dataset.shared === '1'; },
   'toggle-hide': (el) => { view.setup.hideHands = el.checked; },
+  'set-online': (el) => { view.setup.online = el.dataset.online === '1'; },
   'set-count': (el) => {
     const next = view.setup.count + Number(el.dataset.delta);
     view.setup.count = Math.min(RULES.maxPlayers, Math.max(RULES.minPlayers, next));
   },
-  start: startGame,
-  restart: startGame,
+  start: () => (view.setup.mode === 'versus' && view.setup.online ? startOnline() : startGame()),
+  restart: () => {
+    if (!view.online) return startGame();
+    view.game = null;
+    view.log = [];
+    view.screen = 'lobby';
+    view.online.queued = false;
+    if (!conn.rejoin()) startOnline();
+  },
+  'cancel-online': stopOnline,
+  'copy-link': () => {
+    navigator.clipboard?.writeText(location.href).then(() => toast('링크를 복사했습니다.', 'good'), () => toast('복사하지 못했습니다. 주소창의 링크를 직접 복사해 주세요.'));
+    return false;
+  },
   home: () => {
     const g = view.game;
-    const midGame = g && g.phase !== 'over' && view.log.length > 0;
+    const midGame = g && g.phase !== 'over' && (view.online || view.log.length > 0);
     if (midGame && !view.confirmHome) {
       view.confirmHome = true;
-      toast('진행 중인 게임이 사라집니다. 한 번 더 누르면 처음으로 돌아갑니다.');
+      toast(view.online ? '지금 나가면 기권 처리됩니다. 한 번 더 누르면 나갑니다.' : '진행 중인 게임이 사라집니다. 한 번 더 누르면 처음으로 돌아갑니다.');
       setTimeout(() => { view.confirmHome = false; }, 3000);
       return;
     }
     view.confirmHome = false;
+    if (view.online) return stopOnline();
     view.screen = 'setup';
     view.game = null;
     view.cover = false;
@@ -196,10 +343,12 @@ const actions = {
     const g = view.game;
     const card = g.mode === 'coop' ? g.drawn : currentPlayer(g).hand.find((c) => c.id === view.selected);
     if (!card) return;
+    if (view.online) return sendMove({ t: 'play', card: card.id, slot: el.dataset.slot }), false;
     act(() => placeCard(g, card.id, el.dataset.slot), { slotId: el.dataset.slot, card });
     return false;
   },
   discard: (el) => {
+    if (view.online) return sendMove({ t: 'discard', card: el.dataset.card }), false;
     act(() => discardCard(view.game, el.dataset.card));
     return false;
   },
@@ -236,7 +385,7 @@ document.addEventListener('keydown', (event) => {
   const g = view.game;
   if (view.screen !== 'game' || !g || g.phase === 'over' || view.flash || view.modal || view.cover) return;
   // 숫자 키 1~3: 손패 고르기 / 스페이스: 뽑기
-  if (g.mode === 'versus' && ['1', '2', '3'].includes(event.key)) {
+  if (g.mode === 'versus' && ['1', '2', '3'].includes(event.key) && (!view.online || g.turn === view.online.seat)) {
     const card = currentPlayer(g).hand[Number(event.key) - 1];
     if (card) {
       view.selected = view.selected === card.id ? null : card.id;
@@ -253,3 +402,5 @@ document.addEventListener('keydown', (event) => {
 });
 
 render();
+// 새로고침했는데 하던 온라인 게임이 있으면 이어 받는다
+if (savedToken()) startOnline();

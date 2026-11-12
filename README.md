@@ -3,20 +3,96 @@
 > 친구와 함께 자전거를 훔치고(?), 술을 마셔보세요!
 
 자전거 잠금장치의 열쇠를 잃어버렸습니다. 경비에게 들키지 않고 잠금장치를 풀어, 자전거를 타고 술을 마시러 가세요!
-**2~6인 협력형 / 대립형** 카드 보드게임의 웹 버전입니다. 한 기기를 돌려 쓰며 플레이합니다.
+**2~6인 협력형 / 대립형** 카드 보드게임의 웹 버전입니다. 한 기기를 돌려 쓰며 플레이하거나, 대립형은 **온라인 1:1 매칭**으로 각자 기기에서 플레이합니다.
 
-현재 버전: **v1.0.0** · 지난 버전은 [CHANGELOG.md](./CHANGELOG.md)와 [git 태그](../../tags)에 남아 있습니다.
+현재 버전: **v1.1.0** · 지난 버전은 [CHANGELOG.md](./CHANGELOG.md)와 [git 태그](../../tags)에 남아 있습니다.
 
 ## 실행
 
-빌드 과정이 없습니다. ES 모듈을 쓰기 때문에 파일을 더블클릭하는 대신 간단한 서버로 열어 주세요.
-
 ```bash
-npm start            # = python3 -m http.server 8000
-# http://localhost:8000 접속
+npm install          # 서버용 의존성(ws) 하나
+npm start            # http://localhost:8000 — 사이트와 온라인 대전 서버가 함께 뜹니다
 ```
 
-GitHub Pages(Settings → Pages → `main` 브랜치 `/`)를 켜면 그대로 배포됩니다.
+브라우저 쪽 코드는 빌드 과정이 없습니다. 온라인 대전이 필요 없으면 `npm run start:static`이나 GitHub Pages 같은
+정적 호스팅만으로도 협력형과 한 기기 대립형을 즐길 수 있습니다(ES 모듈이라 파일 더블클릭으로는 열리지 않습니다).
+
+## 온라인 1:1 대립형
+
+1. 사이트 링크를 공유합니다.
+2. 각자 **대립형 → 온라인 1:1 → 상대 찾기**를 누릅니다.
+3. 기다리던 사람 중 무작위 한 명과 매칭되어 바로 시작합니다. 끝나면 「다른 상대 찾기」로 다시 매칭됩니다.
+
+- 한 턴은 45초. 넘기면 서버가 한 번은 대신 두고, 연달아 두 번 넘기면 기권 처리됩니다.
+- 연결이 끊겨도 30초 안에 돌아오면(새로고침 포함) 하던 판을 이어 갑니다. 돌아오지 않으면 상대가 이깁니다.
+
+### 구조
+
+```
+브라우저 ──HTTP──▶ 정적 파일 (index.html, css/, js/)        ┐
+브라우저 ◀─WebSocket /ws─▶ server/server.js  접속 제한·속도 제한·heartbeat   │ 한 프로세스
+                            └ server/lobby.js  대기열 → 방(2인) → 세션(재접속용 토큰)  ┘
+                                └ js/engine.js  브라우저와 같은 규칙 코드
+```
+
+- **서버가 심판입니다.** 클라이언트는 "이 카드를 이 칸에"라는 의도만 보내고, 서버가 차례와 규칙을 확인해 확정된 상태를 두 사람에게 보냅니다. 상대 손패와 덱의 내용은 전송하지 않습니다.
+- 메시지는 작은 JSON입니다(`join` `resume` `play` `discard` `leave` ↔ `queued` `start` `state` `opponent` `error` `busy` `gone`).
+
+### 트래픽이 몰릴 때
+
+| 상황 | 대응 |
+| --- | --- |
+| 접속 폭주 | 전체 접속 수 상한, IP당 상한. 넘으면 연결을 받기 전에 503 / 429로 거절 |
+| 대기열·방이 가득 참 | `busy` 응답 → 화면에 "지금은 자리가 없습니다"와 다시 시도 버튼 |
+| 메시지 폭탄·비정상 클라이언트 | 메시지 1KB 상한, 연결별 토큰 버킷(초당 10개), JSON이 아니면 연결 종료 |
+| 끊긴 채 남은 연결 | 30초마다 ping, 응답 없으면 정리 |
+| 수신이 느린 클라이언트 | 보낼 데이터가 256KB 넘게 쌓이면 연결 종료 |
+| 서버 재시작 | 종료 신호에 새 접속을 막고 정리. 클라이언트는 간격을 늘려 가며(지수 백오프 + 무작위 지연) 재접속해 한꺼번에 몰리지 않음 |
+| 정적 파일 요청 | 메모리 캐시 + ETag 재검증(바뀌지 않았으면 본문 없이 304) |
+
+`tools/loadtest.js`로 직접 확인할 수 있습니다. 개발용 컨테이너 한 대에서 **동시 접속 4,000명(방 2,000개)** 이 23만 수를 두는 동안
+거절·오류 0건, 응답 시간 중앙값 0.2ms / p99 9ms, 서버 메모리 약 120MB였습니다. 기본 상한(동시 접속 5,000)은 이 결과에 맞춘 값입니다.
+
+```bash
+MAX_CONNECTIONS_PER_IP=100000 MAX_ROOMS=100000 node server/server.js   # 시험용으로 제한을 푼 서버
+node tools/loadtest.js 4000 ws://localhost:8000/ws
+```
+
+### 배포
+
+**서버 한 대(권장)** — Node 20 이상이 있는 곳이면 됩니다.
+
+```bash
+npm ci --omit=dev && NODE_ENV=production PORT=8000 node server/server.js
+# 또는
+docker build -t bicycle-and-drink . && docker run -p 8000:8000 bicycle-and-drink
+```
+
+- HTTPS는 앞단의 nginx / Caddy / 클라우드 로드밸런서에 맡기세요. WebSocket 업그레이드를 넘겨주고, `TRUST_PROXY=1`을 켜야 IP당 제한이 실제 접속자 기준으로 동작합니다.
+- 상태 확인: `GET /healthz` (접속 수, 대기열, 방 수).
+
+**페이지는 GitHub Pages, 게임 서버만 따로** — GitHub Pages는 정적 파일만 내보내므로 매칭 서버를 돌릴 수 없습니다.
+게임 서버를 다른 곳에 띄우고 `js/config.js`의 `SERVER_URL`에 `wss://내-서버-주소`를 적은 뒤, 서버에는
+`ALLOWED_ORIGINS=https://<아이디>.github.io`를 설정하세요. 서버가 없으면 온라인 버튼을 눌렀을 때 "연결할 수 없습니다"만 표시되고 나머지는 정상 동작합니다.
+
+**한 대로 모자랄 때** — 방 상태는 프로세스 메모리에 있습니다. 서버를 여러 대로 늘리면 각 서버가 자기 대기열로 따로 매칭하므로,
+로드밸런서에서 **같은 사용자가 같은 서버로 가도록(sticky)** 설정해야 재접속이 이어집니다. 서버 간에 대기열을 합치려면
+`server/lobby.js`의 대기열·세션을 Redis 같은 공유 저장소로 옮기면 되는데, 수천 명 규모까지는 필요하지 않습니다.
+
+### 서버 설정 (환경 변수)
+
+| 변수 | 기본값 | 설명 |
+| --- | --- | --- |
+| `PORT` / `HOST` | `8000` / `0.0.0.0` | 리슨 주소 |
+| `MAX_CONNECTIONS` | `5000` | 동시 WebSocket 접속 상한 |
+| `MAX_CONNECTIONS_PER_IP` | `20` | IP당 접속 상한 (같은 와이파이의 친구들을 고려한 값) |
+| `MAX_QUEUE` / `MAX_ROOMS` | `500` / `2000` | 대기 인원 / 동시 대국 수 상한 |
+| `MSG_PER_SEC` / `MSG_BURST` | `10` / `20` | 연결별 메시지 속도 제한 |
+| `TURN_MS` / `GRACE_MS` | `45000` / `30000` | 턴 제한 시간 / 재접속 유예 |
+| `HEARTBEAT_MS` | `30000` | 죽은 연결 확인 주기 |
+| `TRUST_PROXY` | 꺼짐 | `1`이면 `X-Forwarded-For`의 IP를 사용 |
+| `ALLOWED_ORIGINS` | 제한 없음 | 접속을 허용할 페이지 주소(쉼표로 구분) |
+| `NODE_ENV` | — | `production`이면 정적 파일을 메모리에 캐시 |
 
 ## 룰
 
@@ -79,11 +155,16 @@ js/ui.js             상태 → HTML
 js/main.js           입력 처리와 화면 흐름
 js/icons.js          SVG 아이콘
 js/version.js        버전과 업데이트 내역 (게임 안 “업데이트 내역”에 표시)
-tests/engine.test.js 룰 테스트
+js/online.js         온라인 대전 연결 (재접속, 서버 상태 → 화면 상태)
+js/config.js         온라인 서버 주소
+server/server.js     HTTP + WebSocket 서버, 접속·속도 제한
+server/lobby.js      매칭, 방, 턴 타이머, 재접속
+tools/loadtest.js    부하 시험
+tests/               룰 테스트(engine), 서버 통합 테스트(server)
 ```
 
 ```bash
-npm test             # node --test, 의존성 없음 (Node 20+)
+npm test             # node --test (Node 20+)
 ```
 
 ## 버전 올리는 법

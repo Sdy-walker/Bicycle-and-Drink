@@ -623,3 +623,25 @@ button.card.is-dimmed { filter: saturate(0.4) brightness(0.72); }
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
 }
 @media (prefers-reduced-motion: reduce) { .toast { animation: none; } }
+
+/* ───────── 온라인 대전 (v1.1.0) ───────── */
+
+.seg + .check { margin-top: 8px; }
+.stepper[hidden] { display: none; }
+
+.lobby { min-height: 100dvh; display: grid; place-items: center; padding: 16px; }
+.lobby__card { width: min(440px, 100%); text-align: center; display: grid; gap: 12px; justify-items: center; padding: 36px 24px 28px; box-shadow: var(--shadow); }
+.lobby__art { color: var(--amber); filter: drop-shadow(0 0 14px rgb(255 193 69 / 0.4)); animation: ride 1.2s ease-in-out infinite alternate; }
+.lobby__art .icon { width: 84px; height: 84px; stroke-width: 1.2; }
+.lobby__card.is-dead .lobby__art { color: var(--muted); filter: none; animation: none; }
+.lobby__title { font: 400 1.6rem/1.2 var(--font-display); letter-spacing: 0.02em; text-wrap: balance; }
+.lobby__sub { color: var(--muted); text-wrap: balance; }
+.lobby__actions { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; margin-top: 10px; }
+
+.player__tag { font-style: normal; font-size: 0.72rem; font-weight: 700; padding: 0 7px; border-radius: 999px; background: hsl(var(--hue) 85% 62%); color: #14121f; align-self: center; }
+.player__tag--off { background: #3a1820; color: #ffd9dc; border: 1px solid var(--bad); }
+
+.timer { display: inline-block; min-width: 3.2em; margin-left: 8px; padding: 1px 10px; border-radius: 999px; border: 1px solid var(--line); font: 700 0.85rem var(--font-body); color: var(--muted); text-align: center; font-variant-numeric: tabular-nums; vertical-align: middle; }
+.timer:empty { display: none; }
+.timer.is-low { color: #fff; background: var(--bad); border-color: transparent; }
+.hand.is-waiting .card { filter: saturate(0.55) brightness(0.8); }

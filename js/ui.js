@@ -50,10 +50,11 @@ export function renderSetup(view) {
       <span class="mode__name">${m.name}</span>
       <span class="mode__tag">${m.tagline}</span>
     </button>`;
-  const names = Array.from({ length: s.count }, (_, i) => `
+  const online = s.mode === 'versus' && s.online;
+  const names = Array.from({ length: online ? 1 : s.count }, (_, i) => `
     <label class="name" style="--hue:${PLAYER_HUES[i]}">
       <span class="name__dot">${i + 1}</span>
-      <input type="text" maxlength="8" data-name="${i}" value="${esc(s.names[i] ?? '')}" placeholder="플레이어 ${i + 1}" autocomplete="off">
+      <input type="text" maxlength="8" data-name="${i}" value="${esc(s.names[i] ?? '')}" placeholder="${online ? '내 이름' : `플레이어 ${i + 1}`}" autocomplete="off">
     </label>`).join('');
   const option = s.mode === 'coop' ? `
     <fieldset class="field">
@@ -66,11 +67,17 @@ export function renderSetup(view) {
       </div>
     </fieldset>` : `
     <fieldset class="field">
-      <legend>손패</legend>
-      <label class="check">
+      <legend>플레이 방식</legend>
+      <div class="seg">
+        <button type="button" class="${!s.online ? 'is-on' : ''}" data-action="set-online" data-online="0" aria-pressed="${!s.online}">
+          <b>한 기기에서</b><small>돌려 가며 2~6인</small></button>
+        <button type="button" class="${s.online ? 'is-on' : ''}" data-action="set-online" data-online="1" aria-pressed="${Boolean(s.online)}">
+          <b>온라인 1:1</b><small>접속한 사람과 무작위 매칭</small></button>
+      </div>
+      ${online ? '' : `<label class="check">
         <input type="checkbox" data-action="toggle-hide" ${s.hideHands ? 'checked' : ''}>
         <span>차례가 바뀔 때 손패 가리기 <small>한 기기를 돌려 쓸 때 켜 두세요</small></span>
-      </label>
+      </label>`}
     </fieldset>`;
 
   return `
@@ -94,20 +101,55 @@ export function renderSetup(view) {
       </fieldset>
       ${option}
       <fieldset class="field">
-        <legend>플레이어 <span class="stepper">
+        <legend>${online ? '내 이름' : '플레이어'} <span class="stepper" ${online ? 'hidden' : ''}>
           <button type="button" data-action="set-count" data-delta="-1" aria-label="한 명 줄이기" ${s.count <= RULES.minPlayers ? 'disabled' : ''}>−</button>
           <output>${s.count}명</output>
           <button type="button" data-action="set-count" data-delta="1" aria-label="한 명 늘리기" ${s.count >= RULES.maxPlayers ? 'disabled' : ''}>+</button>
         </span></legend>
         <div class="names">${names}</div>
       </fieldset>
-      <button type="button" class="btn btn--primary btn--xl" data-action="start">${icon('bike')} 게임 시작</button>
+      <button type="button" class="btn btn--primary btn--xl" data-action="start">${icon('bike')} ${online ? '상대 찾기' : '게임 시작'}</button>
     </section>
 
     <footer class="setup__foot">
       <button type="button" class="link" data-action="open-modal" data-modal="rules">${icon('book')} 룰 보기</button>
       <button type="button" class="link" data-action="open-modal" data-modal="history">v${VERSION} · 업데이트 내역</button>
     </footer>
+  </main>`;
+}
+
+// ───────────────────────── 온라인 대기 화면 ─────────────────────────
+
+export function renderLobby(view) {
+  const o = view.online;
+  const dead = o.status === 'unavailable' || o.status === 'busy';
+  let title = '서버에 연결하는 중…';
+  let sub = '잠시만 기다려 주세요.';
+  if (o.status === 'unavailable') {
+    title = '온라인 서버에 연결할 수 없습니다';
+    sub = '서버가 꺼져 있거나 주소가 잘못되었습니다. 한 기기에서 하는 대립형은 그대로 즐길 수 있습니다.';
+  } else if (o.status === 'busy') {
+    title = '지금은 자리가 없습니다';
+    sub = esc(o.message ?? '잠시 뒤에 다시 시도해 주세요.');
+  } else if (o.status === 'reconnecting') {
+    title = '다시 연결하는 중…';
+    sub = '연결이 끊겼습니다. 자동으로 다시 시도합니다.';
+  } else if (o.queued) {
+    title = '상대를 기다리는 중…';
+    sub = '다른 사람이 들어오면 바로 시작합니다. 이 링크를 친구에게 보내 보세요.';
+  }
+  return `
+  <main class="lobby">
+    <div class="panel lobby__card${dead ? ' is-dead' : ''}" role="status">
+      <div class="lobby__art" aria-hidden="true">${icon('bike')}</div>
+      <h1 class="lobby__title">${title}</h1>
+      <p class="lobby__sub">${sub}</p>
+      <div class="lobby__actions">
+        ${o.queued && !dead ? `<button type="button" class="btn" data-action="copy-link">링크 복사</button>` : ''}
+        ${o.status === 'busy' ? `<button type="button" class="btn btn--primary" data-action="start">다시 시도</button>` : ''}
+        <button type="button" class="btn" data-action="cancel-online">${dead ? '돌아가기' : '취소'}</button>
+      </div>
+    </div>
   </main>`;
 }
 
@@ -213,7 +255,12 @@ function guardHTML(g) {
   </div>`;
 }
 
-function playersHTML(g) {
+function playersHTML(g, online) {
+  const tag = (i) => {
+    if (!online) return '';
+    if (i === online.seat) return '<em class="player__tag">나</em>';
+    return online.opponentConnected ? '' : '<em class="player__tag player__tag--off">연결 끊김</em>';
+  };
   return g.players.map((p, i) => {
     const tokens = SLOTS.filter((s) => p.tokens[s.id] > 0)
       .map((s) => `<span class="token token--${s.kind}" title="${s.name} ${p.tokens[s.id]}회">${icon(s.id)}${p.tokens[s.id] > 1 ? `<b>${p.tokens[s.id]}</b>` : ''}</span>`).join('');
@@ -221,7 +268,7 @@ function playersHTML(g) {
     const won = g.result?.outcome === 'win' && (g.result.winner === i || (g.mode === 'coop' && g.result.by === i));
     return `<li class="player${on ? ' is-turn' : ''}${won ? ' is-winner' : ''}" style="--hue:${PLAYER_HUES[i]}">
       <span class="player__dot">${i + 1}</span>
-      <span class="player__name">${esc(p.name)}${on ? '<small>차례</small>' : ''}</span>
+      <span class="player__name">${esc(p.name)}${tag(i)}${on ? '<small>차례</small>' : ''}</span>
       <span class="player__tokens">${tokens || '<small>토큰 없음</small>'}</span>
     </li>`;
   }).join('');
@@ -252,6 +299,19 @@ function trayHTML(view) {
       <div class="tray__cards">${deck(false)}${card ? `<span class="drawn">${cardHTML(card, { size: 'lg' })}</span>` : ''}</div>`;
   }
 
+  if (view.online) {
+    const o = view.online;
+    const me = g.players[o.seat];
+    const mine = g.turn === o.seat;
+    const timer = '<span class="timer" data-timer></span>';
+    const title = `<p>${mine ? '<b class="who" style="--hue:' + PLAYER_HUES[me.id] + '">내</b> 차례' : `${who} 차례`} ${timer}</p>`;
+    if (o.status === 'reconnecting' || !mine || view.flash || o.pending) {
+      const note = o.status === 'reconnecting' ? '연결이 끊겼습니다. 다시 연결하는 중…'
+        : mine ? '&nbsp;' : o.opponentConnected ? '상대가 카드를 고르는 중입니다.' : '상대의 연결이 끊겼습니다. 돌아오기를 기다리는 중…';
+      return `<div class="tray__msg">${title}<p class="tray__hint">${note}</p></div>
+        <div class="tray__cards">${deck(false)}<span class="hand is-waiting">${me.hand.map((c) => cardHTML(c, { size: 'lg' })).join('')}</span></div>`;
+    }
+  }
   if (view.flash || view.cover) {
     // 연출 중이거나 기기를 넘기는 중에는 다음 사람의 손패를 보여주지 않는다
     const backs = p.hand.map(() => `<span class="card card--lg card--back" aria-hidden="true">${icon('bike')}</span>`).join('');
@@ -267,7 +327,9 @@ function trayHTML(view) {
   let hint = '낼 카드를 고르세요.';
   if (stuck) hint = selected ? '이 카드를 버립니다.' : '놓을 수 있는 카드가 없습니다. 버릴 카드를 고르세요.';
   else if (selected) hint = legalSlots(g, selected).length ? '빛나는 칸 중 하나를 골라 카드를 놓으세요.' : '이 카드는 놓을 칸이 막혔습니다. 다른 카드를 고르세요.';
-  return `<div class="tray__msg"><p>${who} 차례</p><p class="tray__hint">${hint}</p>
+  const turnLabel = view.online
+    ? `<b class="who" style="--hue:${PLAYER_HUES[p.id]}">내</b> 차례 <span class="timer" data-timer></span>` : `${who} 차례`;
+  return `<div class="tray__msg"><p>${turnLabel}</p><p class="tray__hint">${hint}</p>
       ${stuck && selected ? `<button type="button" class="btn" data-action="discard" data-card="${selected.id}">${icon('trash')} 버리기</button>` : ''}</div>
     <div class="tray__cards">${deck(false)}<span class="hand">${hand}</span></div>`;
 }
@@ -280,10 +342,10 @@ export function renderGame(view) {
   <div class="game game--${g.mode}">
     <header class="bar">
       <span class="bar__brand">${icon('bike')}<b>Bicycle &amp; Drink</b></span>
-      <span class="bar__mode">${mode.name}${g.mode === 'coop' ? ` · ${g.sharedTokens ? '쉬움' : '보통'}` : ''} · ${g.round}라운드</span>
+      <span class="bar__mode">${mode.name}${g.mode === 'coop' ? ` · ${g.sharedTokens ? '쉬움' : '보통'}` : ''}${view.online ? ' · 온라인' : ''} · ${g.round}라운드</span>
       <span class="bar__actions">
         <button type="button" class="iconbtn" data-action="open-modal" data-modal="rules" aria-label="룰 보기">${icon('book')}<span>룰</span></button>
-        <button type="button" class="iconbtn" data-action="home" aria-label="처음 화면으로">${icon('restart')}<span>새 게임</span></button>
+        <button type="button" class="iconbtn" data-action="home" aria-label="${view.online ? '게임 나가기' : '처음 화면으로'}">${icon(view.online ? 'close' : 'restart')}<span>${view.online ? '나가기' : '새 게임'}</span></button>
       </span>
     </header>
 
@@ -300,7 +362,7 @@ export function renderGame(view) {
       <aside class="side">
         <section class="panel">
           <h2 class="panel__title">플레이어</h2>
-          <ol class="players">${playersHTML(g)}</ol>
+          <ol class="players">${playersHTML(g, view.online)}</ol>
         </section>
         <section class="panel panel--log">
           <h2 class="panel__title">기록</h2>
@@ -318,10 +380,24 @@ export function renderGame(view) {
 function resultHTML(view) {
   const g = view.game;
   const r = g.result;
-  const win = r.outcome === 'win';
+  const o = view.online;
+  // 온라인에서는 내 입장에서 승패를 보여준다
+  const win = r.outcome === 'win' && (!o || r.winner === o.seat);
   const by = r.by != null ? g.players[r.by] : null;
   let title, sub;
-  if (win) {
+  if (r.reason === 'forfeit') {
+    const iWon = !o || r.winner === o.seat;
+    title = iWon ? '승리!' : '기권패';
+    sub = {
+      left: iWon ? '상대가 게임을 나갔습니다.' : '게임을 나갔습니다.',
+      disconnected: iWon ? '상대의 연결이 끊겨 돌아오지 않았습니다.' : '연결이 끊긴 동안 게임이 끝났습니다.',
+      timeout: iWon ? '상대가 제한 시간 안에 두지 않았습니다.' : '제한 시간 안에 두지 않아 기권 처리되었습니다.',
+    }[r.why] ?? '';
+  } else if (o && r.outcome === 'win') {
+    const how = { key: '열쇠를 찾아냈습니다', code: '비밀번호를 기억해냈습니다', tool: `${SLOT_BY_ID[r.slot].name}(으)로 잠금장치를 끊었습니다` }[r.reason];
+    title = win ? '승리!' : '패배…';
+    sub = `${esc(by.name)} — ${how}.`;
+  } else if (win) {
     const how = { key: '열쇠를 찾아냈습니다', code: '비밀번호를 기억해냈습니다', tool: `${SLOT_BY_ID[r.slot].name}(으)로 잠금장치를 끊었습니다` }[r.reason];
     title = g.mode === 'versus' ? `${esc(by.name)} 승리!` : '구출 성공!';
     sub = `${esc(by.name)} — ${how}.`;
@@ -346,11 +422,11 @@ function resultHTML(view) {
       <h2 id="result-title" class="result__title">${title}</h2>
       <p class="result__sub">${sub}</p>
       <p class="result__story">${win ? TEXT.win : TEXT.lose}</p>
-      ${win && g.mode === 'versus' ? `<p class="result__aside">나머지 분들은… ${TEXT.lose.split('. ')[1]}</p>` : ''}
+      ${win && g.mode === 'versus' && !o ? `<p class="result__aside">나머지 분들은… ${TEXT.lose.split('. ')[1]}</p>` : ''}
       <ul class="result__tally">${tally}</ul>
       <div class="result__actions">
-        <button type="button" class="btn btn--primary" data-action="restart" data-autofocus>${icon('restart')} 한 판 더</button>
-        <button type="button" class="btn" data-action="home">설정으로</button>
+        <button type="button" class="btn btn--primary" data-action="restart" data-autofocus>${icon('restart')} ${o ? '다른 상대 찾기' : '한 판 더'}</button>
+        <button type="button" class="btn" data-action="home">${o ? '그만하기' : '설정으로'}</button>
       </div>
     </div>
   </div>`;
