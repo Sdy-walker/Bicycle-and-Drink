@@ -23,6 +23,13 @@ export function cardHTML(card, { size = 'md', action = '', selected = false, dim
   const cls = `card card--${size} card--${card.kind}${selected ? ' is-selected' : ''}${dimmed ? ' is-dimmed' : ''}`;
   if (card.kind === 'special') {
     const sp = SPECIALS[card.special];
+    if (sp.effect === 'unblock') {
+      return `<${tag} class="${cls} card--restore" ${attrs} aria-label="특수 카드: ${sp.name}">
+      <span class="card__tape">특수</span>
+      <span class="card__art">${icon(card.special)}</span>
+      <span class="card__name">${sp.name}</span>
+    </${tag}>`;
+    }
     return `<${tag} class="${cls}" ${attrs} aria-label="특수 카드: ${sp.name}">
       <span class="card__tape">특수</span>
       <span class="card__art">${icon(card.special)}</span>
@@ -101,6 +108,15 @@ export function renderSetup(view) {
       </fieldset>
       ${option}
       <fieldset class="field">
+        <legend>특수 카드</legend>
+        <div class="seg">
+          <button type="button" class="${s.specials !== false ? 'is-on' : ''}" data-action="set-specials" data-specials="1" aria-pressed="${s.specials !== false}">
+            <b>사용</b><small>봉쇄·해제 카드 각 1장씩</small></button>
+          <button type="button" class="${s.specials === false ? 'is-on' : ''}" data-action="set-specials" data-specials="0" aria-pressed="${s.specials === false}">
+            <b>사용 안 함</b><small>숫자 카드만으로 진행</small></button>
+        </div>
+      </fieldset>
+      <fieldset class="field">
         <legend>${online ? '내 이름' : '플레이어'} <span class="stepper" ${online ? 'hidden' : ''}>
           <button type="button" data-action="set-count" data-delta="-1" aria-label="한 명 줄이기" ${s.count <= RULES.minPlayers ? 'disabled' : ''}>−</button>
           <output>${s.count}명</output>
@@ -136,7 +152,7 @@ export function renderLobby(view) {
     sub = '연결이 끊겼습니다. 자동으로 다시 시도합니다.';
   } else if (o.queued) {
     title = '상대를 기다리는 중…';
-    sub = '다른 사람이 들어오면 바로 시작합니다. 이 링크를 친구에게 보내 보세요.';
+    sub = `특수 카드 <b>${view.setup.specials === false ? '사용 안 함' : '사용'}</b>으로 고른 사람과 매칭됩니다.<br>이 링크를 친구에게 보내 보세요.`;
   }
   return `
   <main class="lobby">
@@ -166,6 +182,7 @@ export function activeCard(view) {
 function previewFor(g, card, slotId) {
   const kind = previewPlacement(g, card, slotId);
   if (kind === 'block') return { kind, label: '봉쇄하기' };
+  if (kind === 'unblock') return { kind, label: '다시 열기' };
   if (kind === 'bust') return { kind, label: '꽝 · 칸 비움' };
   const def = SLOT_BY_ID[slotId];
   if (kind === 'open') return { kind, label: `${slotSum(g, slotId) + card.value} / ${def.target}` };
@@ -221,7 +238,7 @@ function slotHTML(view, def) {
       <span class="slot__sum">합 <b>${sum}</b> / ${def.target}</span>
       ${goal}
     </span>
-    ${flash ? `<span class="slot__stamp">${{ success: '성공!', bust: '꽝', block: '봉쇄' }[flash.status]}</span>` : ''}
+    ${flash ? `<span class="slot__stamp">${{ success: '성공!', bust: '꽝', block: '봉쇄', unblock: '다시 열림!' }[flash.status]}</span>` : ''}
     ${blocked ? `<span class="slot__blocked"><span>${icon(def.id === 'key' ? 'brokenKey' : 'notMine')}${def.id === 'key' ? SPECIALS.brokenKey.name : SPECIALS.notMine.name}</span></span>` : ''}
   </${tag}>`;
 }
@@ -274,7 +291,25 @@ function playersHTML(g, online) {
   }).join('');
 }
 
+/** 막힌 칸의 카드 자동 버리기 스위치 (특수 카드를 쓰는 판에서만 보인다) */
+function autoToggleHTML(view) {
+  if (!view.game.specials) return '';
+  const on = Boolean(view.setup.autoDiscard);
+  const anyBlocked = view.game.slots.key.blocked || view.game.slots.code.blocked;
+  return `<label class="autotoggle${anyBlocked ? ' is-relevant' : ''}" title="열쇠·비밀번호 칸이 막혀 있을 때 그 칸의 관찰력·기억력 카드를 뽑으면 바로 버리고 넘어갑니다.${view.game.mode === 'versus' ? ' 손패를 채울 때 새로 뽑습니다.' : ''}">
+    <input type="checkbox" role="switch" data-action="toggle-autodiscard" ${on ? 'checked' : ''}>
+    <span class="autotoggle__track" aria-hidden="true"></span>
+    <span class="autotoggle__text">막힌 칸 카드 자동 버리기</span>
+  </label>`;
+}
+
 function trayHTML(view) {
+  // 모든 차례 안내 블록의 끝(오른쪽 아래)에 자동 버리기 스위치를 붙인다
+  const toggle = autoToggleHTML(view);
+  return trayInner(view).replace(/(<div class="tray__msg">[\s\S]*?)(<\/div>)/, (_, msg, end) => msg + toggle + end);
+}
+
+function trayInner(view) {
   const g = view.game;
   const p = currentPlayer(g);
   const who = `<b class="who" style="--hue:${PLAYER_HUES[p.id]}">${esc(p.name)}</b>`;
@@ -342,7 +377,7 @@ export function renderGame(view) {
   <div class="game game--${g.mode}">
     <header class="bar">
       <span class="bar__brand">${icon('bike')}<b>Bicycle &amp; Drink</b></span>
-      <span class="bar__mode">${mode.name}${g.mode === 'coop' ? ` · ${g.sharedTokens ? '쉬움' : '보통'}` : ''}${view.online ? ' · 온라인' : ''} · ${g.round}라운드</span>
+      <span class="bar__mode">${mode.name}${g.mode === 'coop' ? ` · ${g.sharedTokens ? '쉬움' : '보통'}` : ''}${view.online ? ' · 온라인' : ''}${g.specials ? '' : ' · 특수 카드 없음'} · ${g.round}라운드</span>
       <span class="bar__actions">
         <button type="button" class="iconbtn" data-action="open-modal" data-modal="rules" aria-label="룰 보기">${icon('book')}<span>룰</span></button>
         <button type="button" class="iconbtn" data-action="home" aria-label="${view.online ? '게임 나가기' : '처음 화면으로'}">${icon(view.online ? 'close' : 'restart')}<span>${view.online ? '나가기' : '새 게임'}</span></button>
@@ -355,7 +390,7 @@ export function renderGame(view) {
       <section class="board" aria-label="잠금장치 제거 방법">
         <h2 class="board__label"><span>도구로 자른다</span><small>같은 도구로 3회 성공</small></h2>
         <div class="board__tools">${SLOTS.filter((s) => s.group === 'tool').map((s) => slotHTML(view, s)).join('')}</div>
-        <h2 class="board__label"><span>머리를 쓴다</span><small>1회 성공하면 승리 · 특수 카드에 막힐 수 있음</small></h2>
+        <h2 class="board__label"><span>머리를 쓴다</span><small>1회 성공하면 승리${g.specials ? ' · 특수 카드에 막혔다가 다시 열릴 수 있음' : ''}</small></h2>
         <div class="board__instant">${SLOTS.filter((s) => s.group === 'instant').map((s) => slotHTML(view, s)).join('')}${rackHTML(g)}</div>
       </section>
 
@@ -466,22 +501,26 @@ const RULES_HTML = `
     <li>돌아가며 덱에서 1장을 뽑아 바로 칸에 놓습니다.</li>
     <li>성공할 때마다 경비가 한 칸씩 다가옵니다. 승리하지 못한 채 <b>총 6회 성공</b>하면 경비에게 걸려 패배합니다.</li>
     <li>덱은 한 바퀴뿐입니다. 다 쓰도록 못 풀어도 패배합니다.</li>
-    <li>특수 카드는 뽑는 즉시 발동해 열쇠/비밀번호 칸을 막습니다.</li>
+    <li>특수 카드는 뽑는 즉시 발동합니다.</li>
     <li>난이도 <b>보통</b>은 한 사람이 같은 도구로 3회, <b>쉬움</b>은 팀이 합쳐서 3회 성공하면 됩니다.</li>
   </ul>
   <h3>대립형</h3>
   <ul>
     <li>각자 3장씩 받습니다. 자기 차례에 1장을 놓고 1장을 다시 뽑습니다.</li>
     <li>칸은 모두가 함께 씁니다. 남이 깔아 둔 카드에 얹어 성공해도 토큰은 마지막에 놓은 사람 것입니다.</li>
-    <li>특수 카드를 열쇠/비밀번호 칸에 놓으면 그 칸은 게임이 끝날 때까지 쓸 수 없습니다.</li>
+    <li>특수 카드는 열쇠/비밀번호 칸에 놓아서 씁니다. 봉쇄 카드는 열린 칸에, 해제 카드는 막힌 칸에만 놓을 수 있습니다.</li>
     <li>놓을 수 있는 카드가 한 장도 없을 때만 1장을 버리고 새로 뽑습니다.</li>
     <li>먼저 승리 조건을 채운 사람이 자전거를 탑니다.</li>
   </ul>
   <h3>특수 카드</h3>
+  <p>한 판에 종류별로 1장씩, 모두 4장입니다. 게임을 시작할 때 아예 빼고 할 수도 있습니다.</p>
   <ul>
     <li><b>열쇠가 망가졌다!</b> — 열쇠 칸을 막습니다.</li>
     <li><b>내가 잠근 게 아니야!</b> — 비밀번호 칸을 막습니다.</li>
+    <li><b>사실 안 망가졌다!</b> — 「열쇠가 망가졌다!」 뒤에 나오면 열쇠 칸이 다시 열립니다. 먼저 나오면 아무 일도 없습니다.</li>
+    <li><b>기억이 날랑말랑?</b> — 「내가 잠근 게 아니야!」 뒤에 나오면 비밀번호 칸이 다시 열립니다. 먼저 나오면 아무 일도 없습니다.</li>
   </ul>
+  <p>칸이 막혀 있는 동안 그 칸의 카드를 뽑으면 직접 버려야 합니다. 게임 화면 아래의 <b>막힌 칸 카드 자동 버리기</b>를 켜면 알아서 버려 줍니다.</p>
   <h3>게임이 끝나면</h3>
   <ul>
     <li><b>성공</b> — ${TEXT.win}</li>

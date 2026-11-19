@@ -1,7 +1,7 @@
 // 조작 담당: 입력을 받아 엔진을 호출하고, 결과를 화면 상태(view)에 반영합니다.
 
 import { SLOT_BY_ID, SPECIALS, RULES } from './constants.js';
-import { createGame, currentPlayer, drawCard, placeCard, discardCard, legalSlots } from './engine.js';
+import { createGame, currentPlayer, drawCard, placeCard, discardCard, legalSlots, setAutoDiscard } from './engine.js';
 import { renderSetup, renderGame, renderLobby, renderOverlay, esc } from './ui.js';
 import { connect, hydrate, savedToken } from './online.js';
 
@@ -14,7 +14,7 @@ const toastRoot = document.getElementById('toast-root');
 
 const view = {
   screen: 'setup',
-  setup: { mode: 'coop', count: 3, names: [], sharedTokens: false, hideHands: true, online: false, ...loadSettings() },
+  setup: { mode: 'coop', count: 3, names: [], sharedTokens: false, hideHands: true, online: false, specials: true, autoDiscard: false, ...loadSettings() },
   game: null,
   selected: null, // 대립형: 고른 손패 카드 id
   flash: null, // 성공/꽝/봉쇄 연출 중인 칸
@@ -45,7 +45,7 @@ let lastOverlay = '';
 /** 다시 그려도 키보드 초점이 같은 버튼에 남도록, 버튼을 가리키는 선택자를 만든다 */
 function focusKey(el) {
   if (!el?.dataset?.action || !app.contains(el)) return null;
-  const extra = ['card', 'slot', 'mode', 'shared', 'delta', 'modal', 'online']
+  const extra = ['card', 'slot', 'mode', 'shared', 'delta', 'modal', 'online', 'specials']
     .filter((k) => el.dataset[k] != null).map((k) => `[data-${k}="${el.dataset[k]}"]`).join('');
   return `[data-action="${el.dataset.action}"]${extra}`;
 }
@@ -94,7 +94,7 @@ function startGame() {
   const s = view.setup;
   const players = Array.from({ length: s.count }, (_, i) => (s.names[i] ?? '').trim() || `플레이어 ${i + 1}`);
   saveSettings();
-  view.game = createGame({ mode: s.mode, players, sharedTokens: s.sharedTokens });
+  view.game = createGame({ mode: s.mode, players, sharedTokens: s.sharedTokens, specials: s.specials !== false, autoDiscard: Boolean(s.autoDiscard) });
   view.screen = 'game';
   view.selected = null;
   view.flash = null;
@@ -108,6 +108,7 @@ function startGame() {
 function report(events) {
   const g = view.game;
   const name = (id) => `<b>${esc(g.players[id].name)}</b>`;
+  reportAutoDiscard(events, name);
   for (const e of events) {
     if (e.type === 'success') {
       view.log.unshift(`${name(e.player)} — ${SLOT_BY_ID[e.slot].name} 성공`);
@@ -117,6 +118,14 @@ function report(events) {
     } else if (e.type === 'block') {
       view.log.unshift(`「${SPECIALS[e.special].name}」 ${SLOT_BY_ID[e.slot].name} 칸 봉쇄`);
       toast(`${SPECIALS[e.special].name} ${SPECIALS[e.special].text}`, 'bad');
+    } else if (e.type === 'unblock') {
+      view.log.unshift(`「${SPECIALS[e.special].name}」 ${SLOT_BY_ID[e.slot].name} 칸 다시 열림`);
+      toast(`${SPECIALS[e.special].name} ${SPECIALS[e.special].text}`, 'good');
+    } else if (e.type === 'fizzle') {
+      view.log.unshift(`「${SPECIALS[e.special].name}」 — 아무 일도 없었다`);
+      toast(`${SPECIALS[e.special].name} …하지만 ${SLOT_BY_ID[e.slot].name} 칸은 멀쩡해서 아무 일도 없었습니다.`);
+    } else if (e.type === 'autodiscard') {
+      continue; // 아래에서 한 번에 묶어서 알린다
     } else if (e.type === 'discard') {
       view.log.unshift(`${name(e.player)} — 카드 1장 버림`);
     } else if (e.type === 'reshuffle') {
@@ -124,6 +133,21 @@ function report(events) {
     } else if (e.type === 'timeout') {
       view.log.unshift(`${name(e.player)} — 시간 초과, 자동으로 진행`);
     }
+  }
+}
+
+/** 자동 버리기는 한 번에 여러 장이 나올 수 있어 한 줄로 묶는다 */
+function reportAutoDiscard(events, name) {
+  const auto = events.filter((e) => e.type === 'autodiscard');
+  if (auto.length === 0) return;
+  const who = auto[0].player;
+  const label = (c) => `${c.kind === 'observe' ? '관찰력' : '기억력'} ${c.value}`;
+  const cards = auto.map((e) => label(e.card));
+  const list = cards.length <= 3 ? cards.join(', ') : `${cards.slice(0, 3).join(', ')} 외 ${cards.length - 3}장`;
+  view.log.unshift(`${name(who)} — 막힌 칸의 카드 자동으로 버림 (${list})`);
+  // 온라인에서는 내 카드일 때만 알림을 띄운다
+  if (!view.online || who === view.online.seat) {
+    toast(cards.length === 1 ? `${cards[0]} 카드는 칸이 막혀 있어 자동으로 버렸습니다.` : `칸이 막힌 카드 ${cards.length}장을 자동으로 버렸습니다.`);
   }
 }
 
@@ -142,7 +166,7 @@ function act(run, { slotId = null, card = null } = {}) {
   view.selected = null;
   report(events);
 
-  const hit = events.find((e) => ['success', 'bust', 'block'].includes(e.type));
+  const hit = events.find((e) => ['success', 'bust', 'block', 'unblock'].includes(e.type));
   const turnChanged = events.some((e) => e.type === 'turn');
   const after = () => {
     view.flash = null;
@@ -153,7 +177,7 @@ function act(run, { slotId = null, card = null } = {}) {
   view.flash = {
     slot: hit.slot,
     status: hit.type,
-    cards: hit.type === 'block' ? [] : [...before, card],
+    cards: hit.type === 'block' || hit.type === 'unblock' ? [] : [...before, card],
   };
   render();
   setTimeout(after, FLASH_MS);
@@ -175,7 +199,12 @@ function startOnline() {
   view.cover = false;
   view.screen = 'lobby';
   view.online = { status: 'connecting', seat: -1, deadline: 0, opponentConnected: true, pending: false, queued: false };
-  conn = connect({ name, onMessage: onServerMessage, onStatus: onConnectionStatus });
+  conn = connect({
+    name,
+    options: () => ({ specials: view.setup.specials !== false, autoDiscard: Boolean(view.setup.autoDiscard) }),
+    onMessage: onServerMessage,
+    onStatus: onConnectionStatus,
+  });
   render();
 }
 
@@ -209,6 +238,8 @@ function onServerMessage(msg) {
       o.seat = msg.seat;
       o.queued = false;
       view.log = [];
+      // 끊긴 사이 바꾼 설정이 있을 수 있으니 시작(재접속)할 때마다 내 설정을 다시 알린다
+      conn.send({ t: 'pref', autoDiscard: Boolean(view.setup.autoDiscard) });
       break;
     case 'state':
       return applyServerState(msg);
@@ -251,7 +282,7 @@ function applyServerState(msg) {
   o.deadline = msg.turnMs ? Date.now() + msg.turnMs : 0;
   report(msg.events);
 
-  const hit = msg.events.find((e) => ['success', 'bust', 'block'].includes(e.type));
+  const hit = msg.events.find((e) => ['success', 'bust', 'block', 'unblock'].includes(e.type));
   const placed = msg.events.find((e) => e.type === 'place');
   clearTimeout(flashTimer);
   view.flash = null;
@@ -259,7 +290,7 @@ function applyServerState(msg) {
     view.flash = {
       slot: hit.slot,
       status: hit.type,
-      cards: hit.type === 'block' || !placed ? [] : [...prev.slots[hit.slot].cards, placed.card],
+      cards: hit.type === 'block' || hit.type === 'unblock' || !placed ? [] : [...prev.slots[hit.slot].cards, placed.card],
     };
     flashTimer = setTimeout(() => { view.flash = null; render(); }, FLASH_MS);
   }
@@ -292,6 +323,13 @@ const actions = {
   'set-difficulty': (el) => { view.setup.sharedTokens = el.dataset.shared === '1'; },
   'toggle-hide': (el) => { view.setup.hideHands = el.checked; },
   'set-online': (el) => { view.setup.online = el.dataset.online === '1'; },
+  'set-specials': (el) => { view.setup.specials = el.dataset.specials === '1'; },
+  'toggle-autodiscard': (el) => {
+    view.setup.autoDiscard = el.checked;
+    if (view.online) conn?.send({ t: 'pref', autoDiscard: el.checked });
+    else if (view.game) setAutoDiscard(view.game, el.checked);
+    toast(el.checked ? '막힌 칸의 카드를 뽑으면 자동으로 버립니다.' : '자동 버리기를 껐습니다.');
+  },
   'set-count': (el) => {
     const next = view.setup.count + Number(el.dataset.delta);
     view.setup.count = Math.min(RULES.maxPlayers, Math.max(RULES.minPlayers, next));

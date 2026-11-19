@@ -85,6 +85,29 @@ test('두 사람이 들어오면 매칭되고, 상대 손패는 보이지 않는
   await app.close();
 });
 
+test('특수 카드 설정이 같은 사람끼리만 매칭되고, 자동 버리기는 각자 정한다', async () => {
+  const { app, ws } = await boot();
+  const a = await client(ws, { t: 'join', name: 'a', specials: false });
+  await a.next('queued');
+  const b = await client(ws, { t: 'join', name: 'b' }); // 특수 카드 사용(기본값)
+  await b.next('queued');
+  assert.equal(app.lobby.snapshot().queue, 2); // 설정이 달라 서로 매칭되지 않음
+  const c = await client(ws, { t: 'join', name: 'c', specials: false, autoDiscard: true });
+  const [sa, sc] = await Promise.all([a.next('start'), c.next('start')]);
+  const { state } = await c.next('state');
+  assert.equal(state.specials, false);
+  assert.equal(state.players[sc.seat].autoDiscard, true);
+  assert.equal(state.players[sa.seat].autoDiscard, false);
+  assert.equal(app.lobby.snapshot().queue, 1);
+
+  a.send({ t: 'pref', autoDiscard: true });
+  await new Promise((r) => setTimeout(r, 50));
+  const [room] = app.lobby.rooms.values();
+  assert.equal(room.state.players[sa.seat].autoDiscard, true);
+  assert.equal(room.state.players[sc.seat].autoDiscard, true);
+  await app.close();
+});
+
 test('내 차례가 아니거나 규칙에 어긋난 수는 서버가 거절한다', async () => {
   const { app, ws } = await boot();
   const [p0, p1] = await matchTwo(ws);

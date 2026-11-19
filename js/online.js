@@ -19,10 +19,11 @@ function endpoint() {
 }
 
 /**
- * @param {{name:string, onMessage:(msg:object)=>void, onStatus:(status:string)=>void}} options
+ * @param {{name:string, options?:()=>object, onMessage:(msg:object)=>void, onStatus:(status:string)=>void}} params
+ * options: 매칭할 때 보낼 설정({ specials, autoDiscard }). 다시 찾을 때마다 새로 읽는다.
  * status: 'connecting' | 'online' | 'reconnecting' | 'unavailable'
  */
-export function connect({ name, onMessage, onStatus }) {
+export function connect({ name, options = () => ({}), onMessage, onStatus }) {
   let ws = null;
   let token = store.get();
   let closed = false;
@@ -41,7 +42,7 @@ export function connect({ name, onMessage, onStatus }) {
       everOpened = true;
       tries = 0;
       onStatus('online');
-      send(token ? { t: 'resume', token } : { t: 'join', name });
+      send(token ? { t: 'resume', token } : { t: 'join', name, ...options() });
     };
     ws.onmessage = (event) => {
       let msg;
@@ -79,7 +80,7 @@ export function connect({ name, onMessage, onStatus }) {
   return {
     send,
     /** 끝난 뒤 새 상대 찾기 */
-    rejoin() { token = null; store.set(null); return send({ t: 'join', name }); },
+    rejoin() { token = null; store.set(null); return send({ t: 'join', name, ...options() }); },
     /** 대기 취소·기권 후 연결 종료 */
     close() {
       closed = true;

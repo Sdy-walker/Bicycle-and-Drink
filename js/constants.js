@@ -20,11 +20,20 @@ export const SLOTS = [
 
 export const SLOT_BY_ID = Object.fromEntries(SLOTS.map((s) => [s.id, s]));
 
-/** 특수 카드: 지정된 칸을 영구히 봉쇄한다 */
+/**
+ * 특수 카드. 한 판에 종류별 1장씩.
+ *  effect 'block'   : 칸을 막는다
+ *  effect 'unblock' : 막힌 칸을 다시 연다 (짝이 되는 봉쇄 카드가 먼저 나와야 효과가 있다)
+ */
 export const SPECIALS = {
-  brokenKey: { id: 'brokenKey', name: '열쇠가 망가졌다!', blocks: 'key', text: '열쇠로는 더 이상 잠금장치를 풀 수 없습니다.' },
-  notMine: { id: 'notMine', name: '내가 잠근 게 아니야!', blocks: 'code', text: '비밀번호를 기억해낼 수 없습니다.' },
+  brokenKey: { id: 'brokenKey', name: '열쇠가 망가졌다!', effect: 'block', slot: 'key', text: '열쇠로는 잠금장치를 풀 수 없습니다.' },
+  notMine: { id: 'notMine', name: '내가 잠근 게 아니야!', effect: 'block', slot: 'code', text: '비밀번호를 기억해낼 수 없습니다.' },
+  fixedKey: { id: 'fixedKey', name: '사실 안 망가졌다!', effect: 'unblock', slot: 'key', pair: 'brokenKey', text: '열쇠 칸이 다시 열렸습니다.' },
+  recall: { id: 'recall', name: '기억이 날랑말랑?', effect: 'unblock', slot: 'code', pair: 'notMine', text: '비밀번호 칸이 다시 열렸습니다.' },
 };
+
+/** 각 칸을 막는 특수 카드 */
+export const BLOCKER_OF = { key: 'brokenKey', code: 'notMine' };
 
 export const RULES = {
   minPlayers: 2,
@@ -33,7 +42,7 @@ export const RULES = {
   handSize: 3, // 대립형 손패
   toolWins: 3, // 같은 도구 성공 횟수
   guardLimit: 6, // 협력형: 총 성공 횟수가 여기에 닿으면 경비에게 걸림
-  deck: { powerSets: 6, observeSets: 3, memorySets: 3, specialCopies: 2 },
+  deck: { powerSets: 6, observeSets: 3, memorySets: 3, specialCopies: 1 },
 };
 
 export const MODES = {

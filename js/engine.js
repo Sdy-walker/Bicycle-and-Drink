@@ -24,7 +24,7 @@ export function seededRng(seed) {
   };
 }
 
-export function createDeck(rng = Math.random) {
+export function createDeck(rng = Math.random, { specials = true } = {}) {
   const { powerSets, observeSets, memorySets, specialCopies } = RULES.deck;
   const cards = [];
   let n = 0;
@@ -36,8 +36,10 @@ export function createDeck(rng = Math.random) {
   add('power', powerSets);
   add('observe', observeSets);
   add('memory', memorySets);
-  for (const special of Object.keys(SPECIALS)) {
-    for (let i = 0; i < specialCopies; i++) cards.push({ id: `c${n++}`, kind: 'special', special });
+  if (specials) {
+    for (const special of Object.keys(SPECIALS)) {
+      for (let i = 0; i < specialCopies; i++) cards.push({ id: `c${n++}`, kind: 'special', special });
+    }
   }
   return shuffle(cards, rng);
 }
@@ -45,10 +47,12 @@ export function createDeck(rng = Math.random) {
 const emptyTokens = () => Object.fromEntries(SLOTS.map((s) => [s.id, 0]));
 
 /**
- * @param {{mode:'coop'|'versus', players:string[], sharedTokens?:boolean, rng?:()=>number}} options
+ * @param {{mode:'coop'|'versus', players:string[], sharedTokens?:boolean, specials?:boolean, autoDiscard?:boolean, rng?:()=>number}} options
  * sharedTokens(협력형 전용): true면 팀이 토큰을 함께 센다(쉬움). false면 한 사람이 같은 도구 3회(보통).
+ * specials: false면 특수 카드 없이 진행한다.
+ * autoDiscard: 막힌 칸의 관찰력/기억력 카드를 뽑으면 자동으로 버린다 (플레이어마다 따로 바꿀 수 있음).
  */
-export function createGame({ mode, players, sharedTokens = false, rng = Math.random }) {
+export function createGame({ mode, players, sharedTokens = false, specials = true, autoDiscard = false, rng = Math.random }) {
   if (mode !== 'coop' && mode !== 'versus') throw new Error(`알 수 없는 모드: ${mode}`);
   if (players.length < RULES.minPlayers || players.length > RULES.maxPlayers) {
     throw new Error(`플레이어는 ${RULES.minPlayers}~${RULES.maxPlayers}명이어야 합니다.`);
@@ -56,9 +60,10 @@ export function createGame({ mode, players, sharedTokens = false, rng = Math.ran
   const state = {
     mode,
     sharedTokens: mode === 'coop' && sharedTokens,
-    players: players.map((name, i) => ({ id: i, name, hand: [], tokens: emptyTokens() })),
+    specials,
+    players: players.map((name, i) => ({ id: i, name, hand: [], tokens: emptyTokens(), autoDiscard })),
     slots: Object.fromEntries(SLOTS.map((s) => [s.id, { cards: [], blocked: false }])),
-    deck: createDeck(rng),
+    deck: createDeck(rng, { specials }),
     discard: [],
     turn: 0,
     round: 1,
@@ -89,21 +94,35 @@ export function toolCount(state, slotId, playerId) {
 export function legalSlots(state, card) {
   if (!card) return [];
   if (card.kind === 'special') {
-    const target = SPECIALS[card.special].blocks;
-    return state.slots[target].blocked ? [] : [target];
+    const sp = SPECIALS[card.special];
+    const blocked = state.slots[sp.slot].blocked;
+    // 봉쇄 카드는 열린 칸에만, 해제 카드는 막힌 칸에만 효과가 있다
+    return (sp.effect === 'block' ? !blocked : blocked) ? [sp.slot] : [];
   }
   return SLOTS.filter((s) => s.kind === card.kind && !state.slots[s.id].blocked).map((s) => s.id);
 }
 
 /** 놓았을 때 어떤 일이 생기는지 미리 보기: 'success' | 'bust' | 'block' | 'open' */
 export function previewPlacement(state, card, slotId) {
-  if (card.kind === 'special') return 'block';
+  if (card.kind === 'special') return SPECIALS[card.special].effect; // 'block' | 'unblock'
   const def = SLOT_BY_ID[slotId];
   const sum = slotSum(state, slotId) + card.value;
   const count = state.slots[slotId].cards.length + 1;
   if (sum === def.target) return 'success';
   if (sum > def.target || count >= RULES.maxCardsPerSlot) return 'bust';
   return 'open';
+}
+
+/** 칸이 막혀서 쓸 데가 없는 관찰력/기억력 카드인지 (자동 버리기 대상) */
+export function isDeadCard(state, card) {
+  if (!card || card.kind === 'special') return false;
+  const slots = SLOTS.filter((s) => s.kind === card.kind);
+  return slots.every((s) => state.slots[s.id].blocked);
+}
+
+/** 플레이어별 자동 버리기 설정. playerId를 빼면 모두에게 적용 */
+export function setAutoDiscard(state, on, playerId = null) {
+  for (const p of state.players) if (playerId == null || p.id === playerId) p.autoDiscard = Boolean(on);
 }
 
 export function handHasLegalPlay(state, player = currentPlayer(state)) {
@@ -123,6 +142,10 @@ export function drawCard(state) {
     // 협력형에서는 뽑는 즉시 발동
     applySpecial(state, card, events);
     state.discard.push(card);
+    endTurn(state, events);
+  } else if (player.autoDiscard && isDeadCard(state, card)) {
+    state.discard.push(card);
+    events.push({ type: 'autodiscard', player: player.id, card });
     endTurn(state, events);
   } else {
     state.drawn = card;
@@ -229,12 +252,18 @@ function clearSlot(state, slotId) {
 }
 
 function applySpecial(state, card, events) {
-  const slotId = SPECIALS[card.special].blocks;
-  const slot = state.slots[slotId];
-  const already = slot.blocked;
-  clearSlot(state, slotId);
-  slot.blocked = true;
-  events.push({ type: 'block', slot: slotId, special: card.special, already });
+  const sp = SPECIALS[card.special];
+  const slot = state.slots[sp.slot];
+  if (sp.effect === 'block') {
+    if (slot.blocked) return events.push({ type: 'fizzle', slot: sp.slot, special: card.special });
+    clearSlot(state, sp.slot);
+    slot.blocked = true;
+    return events.push({ type: 'block', slot: sp.slot, special: card.special });
+  }
+  // 해제 카드: 짝인 봉쇄 카드가 먼저 나와 칸이 막혀 있을 때만 효과가 있다
+  if (!slot.blocked) return events.push({ type: 'fizzle', slot: sp.slot, special: card.special });
+  slot.blocked = false;
+  events.push({ type: 'unblock', slot: sp.slot, special: card.special });
 }
 
 function finish(state, events, result) {
@@ -259,6 +288,16 @@ function endTurn(state, events) {
 
   // 대립형: 손패를 다시 채운다. 덱이 떨어지면 버린 카드를 섞어 쓴다.
   const player = currentPlayer(state);
+  if (player.autoDiscard) {
+    // 자동 버리기: 손패에 남은 쓸 수 없는 카드부터 정리
+    for (const card of player.hand.filter((c) => isDeadCard(state, c))) {
+      player.hand.splice(player.hand.indexOf(card), 1);
+      state.discard.push(card);
+      events.push({ type: 'autodiscard', player: player.id, card });
+    }
+  }
+  // 남은 카드가 전부 쓸 수 없는 카드여도 끝없이 돌지 않도록 버리는 횟수에 상한을 둔다
+  let autoLeft = state.deck.length + state.discard.length;
   while (player.hand.length < RULES.handSize) {
     if (state.deck.length === 0) {
       if (state.discard.length === 0) break;
@@ -266,7 +305,14 @@ function endTurn(state, events) {
       state.discard = [];
       events.push({ type: 'reshuffle' });
     }
-    player.hand.push(state.deck.pop());
+    const card = state.deck.pop();
+    if (player.autoDiscard && autoLeft > 0 && isDeadCard(state, card)) {
+      autoLeft -= 1;
+      state.discard.push(card);
+      events.push({ type: 'autodiscard', player: player.id, card });
+      continue;
+    }
+    player.hand.push(card);
   }
   for (let i = 0; i < state.players.length; i++) {
     advance(state);

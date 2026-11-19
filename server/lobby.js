@@ -1,11 +1,11 @@
 // 매칭과 대국 진행. 소켓을 직접 알지 못하고 { send(obj) } 모양의 client만 다루므로
 // 네트워크 없이 테스트할 수 있습니다. 게임 규칙은 브라우저와 같은 js/engine.js를 그대로 씁니다.
 //
-// 구조: 대기열(queue) → 방(room, 2인) → 세션(session, 접속이 끊겨도 token으로 이어 붙임)
+// 구조: 대기열(queue, 특수 카드 설정별로 따로) → 방(room, 2인) → 세션(session, 접속이 끊겨도 token으로 이어 붙임)
 
 import { randomBytes } from 'node:crypto';
 import {
-  createGame, placeCard, discardCard, legalSlots, handHasLegalPlay,
+  createGame, placeCard, discardCard, legalSlots, handHasLegalPlay, setAutoDiscard,
 } from '../js/engine.js';
 
 export const DEFAULTS = {
@@ -21,7 +21,7 @@ export class Lobby {
   constructor(options = {}) {
     this.opt = { ...DEFAULTS, ...options };
     this.rng = options.rng ?? Math.random;
-    this.queue = []; // 상대를 기다리는 세션
+    this.queues = new Map(); // 설정 키('specials' | 'plain') → 상대를 기다리는 세션 목록
     this.rooms = new Map(); // roomId → room
     this.sessions = new Map(); // token → session
     this.byClient = new Map(); // client → session
@@ -34,7 +34,8 @@ export class Lobby {
   handle(client, msg) {
     if (!msg || typeof msg !== 'object') return this.error(client, 'bad_message', '알 수 없는 요청입니다.');
     switch (msg.t) {
-      case 'join': return this.join(client, msg.name);
+      case 'join': return this.join(client, msg);
+      case 'pref': return this.pref(client, msg);
       case 'resume': return this.resume(client, msg.token);
       case 'play': return this.move(client, (state) => placeCard(state, String(msg.card), String(msg.slot)));
       case 'discard': return this.move(client, (state) => discardCard(state, String(msg.card)));
@@ -43,15 +44,24 @@ export class Lobby {
     }
   }
 
-  join(client, rawName) {
+  get queueSize() {
+    let n = 0;
+    for (const q of this.queues.values()) n += q.length;
+    return n;
+  }
+
+  join(client, { name: rawName, specials = true, autoDiscard = false } = {}) {
     if (this.byClient.has(client)) this.leave(client);
-    if (this.queue.length >= this.opt.maxQueue || this.rooms.size >= this.opt.maxRooms) {
+    if (this.queueSize >= this.opt.maxQueue || this.rooms.size >= this.opt.maxRooms) {
       this.stats.rejected += 1;
       return client.send({ t: 'busy', message: '지금은 접속자가 많습니다. 잠시 뒤에 다시 시도해 주세요.' });
     }
     const session = {
       token: randomBytes(16).toString('hex'),
       name: cleanName(rawName, this.opt.nameLength),
+      // 특수 카드 사용 여부가 같은 사람끼리만 매칭한다
+      queueKey: specials === false ? 'plain' : 'specials',
+      autoDiscard: autoDiscard === true,
       client,
       room: null,
       seat: -1,
@@ -61,13 +71,24 @@ export class Lobby {
     this.sessions.set(session.token, session);
     this.byClient.set(client, session);
 
-    if (this.queue.length === 0) {
-      this.queue.push(session);
+    const queue = this.queues.get(session.queueKey) ?? [];
+    this.queues.set(session.queueKey, queue);
+    if (queue.length === 0) {
+      queue.push(session);
       return client.send({ t: 'queued', token: session.token });
     }
-    // 기다리는 사람 중 무작위 한 명과 붙인다
-    const [opponent] = this.queue.splice(Math.floor(this.rng() * this.queue.length), 1);
+    // 같은 설정으로 기다리는 사람 중 무작위 한 명과 붙인다
+    const [opponent] = queue.splice(Math.floor(this.rng() * queue.length), 1);
     this.startRoom(opponent, session);
+  }
+
+  /** 내 자동 버리기 설정 변경 (게임 중에도 가능, 대기 중이면 시작할 때 적용) */
+  pref(client, msg) {
+    const session = this.byClient.get(client);
+    if (!session) return;
+    session.autoDiscard = msg.autoDiscard === true;
+    const room = session.room;
+    if (room && room.state.phase !== 'over') setAutoDiscard(room.state, session.autoDiscard, session.seat);
   }
 
   resume(client, token) {
@@ -135,7 +156,7 @@ export class Lobby {
     const room = {
       id: randomBytes(6).toString('hex'),
       players,
-      state: createGame({ mode: 'versus', players: players.map((p) => p.name), rng: this.rng }),
+      state: createGame({ mode: 'versus', players: players.map((p) => p.name), specials: a.queueKey === 'specials', rng: this.rng }),
       turnTimer: null,
       turnEndsAt: 0,
     };
@@ -143,6 +164,7 @@ export class Lobby {
       p.room = room;
       p.seat = seat;
       p.missed = 0;
+      setAutoDiscard(room.state, p.autoDiscard, seat);
     });
     this.rooms.set(room.id, room);
     this.stats.matched += 1;
@@ -206,8 +228,10 @@ export class Lobby {
 
   dropSession(session) {
     clearTimeout(session.graceTimer);
-    const i = this.queue.indexOf(session);
-    if (i >= 0) this.queue.splice(i, 1);
+    const queue = this.queues.get(session.queueKey);
+    const i = queue ? queue.indexOf(session) : -1;
+    if (i >= 0) queue.splice(i, 1);
+    if (queue && queue.length === 0) this.queues.delete(session.queueKey);
     this.sessions.delete(session.token);
     if (session.client) this.byClient.delete(session.client);
   }
@@ -236,7 +260,7 @@ export class Lobby {
   }
 
   snapshot() {
-    return { queue: this.queue.length, rooms: this.rooms.size, sessions: this.sessions.size, ...this.stats };
+    return { queue: this.queueSize, rooms: this.rooms.size, sessions: this.sessions.size, ...this.stats };
   }
 
   /** 서버를 내릴 때 타이머를 모두 정리한다 */
@@ -251,12 +275,14 @@ export function viewFor(state, seat) {
   return {
     mode: state.mode,
     sharedTokens: false,
+    specials: state.specials,
     players: state.players.map((p, i) => ({
       id: p.id,
       name: p.name,
       tokens: p.tokens,
       hand: i === seat ? p.hand : null,
       handCount: p.hand.length,
+      autoDiscard: p.autoDiscard,
     })),
     slots: state.slots,
     deckCount: state.deck.length,

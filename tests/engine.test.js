@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   createDeck, createGame, drawCard, placeCard, discardCard,
-  legalSlots, previewPlacement, seededRng, slotSum,
+  legalSlots, previewPlacement, seededRng, slotSum, isDeadCard, setAutoDiscard,
 } from '../js/engine.js';
 
 const card = (kind, value, id = `t${Math.random()}`) => ({ id, kind, value });
@@ -15,15 +15,26 @@ function coopTurn(state, c, slotId) {
   return state.phase === 'place' ? placeCard(state, c.id, slotId) : [];
 }
 
-test('덱 구성: 힘 30, 관찰력 15, 기억력 15, 특수 4', () => {
+test('덱 구성: 힘 30, 관찰력 15, 기억력 15, 특수 카드는 종류별 1장씩 4장', () => {
   const deck = createDeck(seededRng(1));
   const count = (f) => deck.filter(f).length;
   assert.equal(deck.length, 64);
   assert.equal(count((c) => c.kind === 'power'), 30);
   assert.equal(count((c) => c.kind === 'observe'), 15);
   assert.equal(count((c) => c.kind === 'memory'), 15);
-  assert.equal(count((c) => c.kind === 'special'), 4);
+  for (const sp of ['brokenKey', 'notMine', 'fixedKey', 'recall']) {
+    assert.equal(count((c) => c.special === sp), 1, sp);
+  }
   assert.equal(new Set(deck.map((c) => c.id)).size, 64);
+});
+
+test('특수 카드를 끄면 덱에 특수 카드가 없다', () => {
+  const deck = createDeck(seededRng(1), { specials: false });
+  assert.equal(deck.length, 60);
+  assert.equal(deck.some((c) => c.kind === 'special'), false);
+  const g = createGame({ mode: 'versus', players: ['a', 'b'], specials: false, rng: seededRng(2) });
+  assert.equal(g.specials, false);
+  assert.equal([...g.deck, ...g.players.flatMap((p) => p.hand)].some((c) => c.kind === 'special'), false);
 });
 
 test('같은 시드는 같은 덱을 만든다', () => {
@@ -180,11 +191,119 @@ test('대립형: 덱이 떨어지면 버린 카드를 섞어 다시 쓴다', () 
   assert.equal(s.players[0].hand.length, 3);
 });
 
+test('협력형: 해제 카드는 봉쇄 뒤에 나오면 칸을 다시 연다', () => {
+  const s = createGame({ mode: 'coop', players: ['a', 'b'], rng: seededRng(1) });
+  s.deck.push(special('brokenKey'));
+  drawCard(s);
+  assert.equal(s.slots.key.blocked, true);
+  s.deck.push(special('fixedKey'));
+  const events = drawCard(s);
+  assert.ok(events.some((e) => e.type === 'unblock' && e.slot === 'key'));
+  assert.equal(s.slots.key.blocked, false);
+  assert.deepEqual(legalSlots(s, card('observe', 3)), ['key']);
+
+  s.deck.push(special('notMine'));
+  drawCard(s);
+  s.deck.push(special('recall'));
+  drawCard(s);
+  assert.equal(s.slots.code.blocked, false);
+});
+
+test('협력형: 해제 카드가 봉쇄보다 먼저 나오면 아무 일도 없다', () => {
+  const s = createGame({ mode: 'coop', players: ['a', 'b'], rng: seededRng(1) });
+  s.deck.push(special('recall'));
+  const events = drawCard(s);
+  assert.ok(events.some((e) => e.type === 'fizzle' && e.slot === 'code'));
+  assert.equal(s.slots.code.blocked, false);
+  assert.equal(s.turn, 1);
+  s.deck.push(special('notMine'));
+  drawCard(s);
+  assert.equal(s.slots.code.blocked, true); // 해제 카드는 이미 써 버렸으므로 이제 계속 막힘
+});
+
+test('대립형: 해제 카드는 막힌 칸에만 놓을 수 있다', () => {
+  const s = createGame({ mode: 'versus', players: ['a', 'b'], rng: seededRng(3) });
+  const fix = special('fixedKey', 'fix');
+  assert.deepEqual(legalSlots(s, fix), []);
+  assert.equal(previewPlacement(s, special('brokenKey'), 'key'), 'block');
+  s.players[0].hand[0] = special('brokenKey', 'bk');
+  placeCard(s, 'bk', 'key');
+  assert.equal(s.slots.key.blocked, true);
+  assert.deepEqual(legalSlots(s, fix), ['key']);
+  assert.equal(previewPlacement(s, fix, 'key'), 'unblock');
+  s.players[1].hand[0] = fix;
+  const events = placeCard(s, 'fix', 'key');
+  assert.ok(events.some((e) => e.type === 'unblock'));
+  assert.equal(s.slots.key.blocked, false);
+});
+
+test('막힌 칸의 카드 판정', () => {
+  const s = createGame({ mode: 'coop', players: ['a', 'b'], rng: seededRng(1) });
+  assert.equal(isDeadCard(s, card('observe', 1)), false);
+  s.slots.key.blocked = true;
+  assert.equal(isDeadCard(s, card('observe', 1)), true);
+  assert.equal(isDeadCard(s, card('memory', 1)), false);
+  assert.equal(isDeadCard(s, card('power', 1)), false);
+  assert.equal(isDeadCard(s, special('fixedKey')), false); // 특수 카드는 자동으로 버리지 않는다
+});
+
+test('협력형 자동 버리기: 켜면 막힌 칸의 카드를 뽑자마자 버리고 차례를 넘긴다', () => {
+  const s = createGame({ mode: 'coop', players: ['a', 'b'], rng: seededRng(1) });
+  s.slots.key.blocked = true;
+  s.deck.push(card('observe', 2, 'o1'));
+  drawCard(s);
+  assert.equal(s.phase, 'place'); // 꺼져 있으면 직접 버려야 한다
+  discardCard(s, 'o1');
+  setAutoDiscard(s, true);
+  s.deck.push(card('observe', 3, 'o2'));
+  const events = drawCard(s);
+  assert.ok(events.some((e) => e.type === 'autodiscard' && e.card.id === 'o2'));
+  assert.equal(s.phase, 'draw');
+  assert.equal(s.turn, 0);
+  assert.equal(s.discard.at(-1).id, 'o2');
+  // 열린 칸의 카드는 그대로 놓는다
+  s.deck.push(card('memory', 3, 'm1'));
+  drawCard(s);
+  assert.equal(s.phase, 'place');
+});
+
+test('대립형 자동 버리기: 손패를 채울 때 쓸 수 없는 카드를 버리고 새로 뽑는다', () => {
+  const s = createGame({ mode: 'versus', players: ['a', 'b'], rng: seededRng(3) });
+  s.slots.code.blocked = true;
+  setAutoDiscard(s, true, 0);
+  s.players[0].hand = [card('power', 1, 'p'), card('memory', 2, 'dead1'), card('power', 2, 'q')];
+  s.deck.push(card('power', 4, 'next'), card('memory', 5, 'dead2'));
+  const events = placeCard(s, 'p', 'wrench');
+  const auto = events.filter((e) => e.type === 'autodiscard').map((e) => e.card.id);
+  assert.ok(auto.includes('dead1') && auto.includes('dead2'), auto.join());
+  assert.equal(s.players[0].hand.length, 3);
+  assert.equal(s.players[0].hand.some((c) => isDeadCard(s, c)), false);
+  // 끈 플레이어는 그대로
+  s.players[1].hand = [card('power', 1, 'r'), card('memory', 2, 'keep'), card('power', 2, 't')];
+  placeCard(s, 'r', 'saw');
+  assert.ok(s.players[1].hand.some((c) => c.id === 'keep'));
+});
+
+test('대립형 자동 버리기: 남은 카드가 전부 쓸 수 없는 카드여도 멈추지 않는다', () => {
+  const s = createGame({ mode: 'versus', players: ['a', 'b'], rng: seededRng(3) });
+  s.slots.key.blocked = true;
+  s.slots.code.blocked = true;
+  setAutoDiscard(s, true);
+  s.deck = Array.from({ length: 5 }, (_, i) => card('observe', 1, `d${i}`));
+  s.discard = [card('memory', 1)];
+  s.players[0].hand = [card('power', 1, 'p'), card('power', 1), card('power', 1)];
+  placeCard(s, 'p', 'wrench');
+  assert.equal(s.players[0].hand.length, 3); // 상한에 걸리면 쓸 수 없는 카드라도 받는다
+});
+
 test('무작위 대국 500판이 예외 없이 끝난다', () => {
   for (let seed = 1; seed <= 500; seed++) {
     const rng = seededRng(seed);
     const mode = seed % 2 ? 'coop' : 'versus';
-    const s = createGame({ mode, players: Array.from({ length: 2 + (seed % 5) }, (_, i) => `p${i}`), rng });
+    const s = createGame({
+      mode, players: Array.from({ length: 2 + (seed % 5) }, (_, i) => `p${i}`), rng,
+      specials: seed % 3 !== 0, autoDiscard: seed % 4 < 2,
+    });
     let guard = 0;
     while (s.phase !== 'over') {
       assert.ok(guard++ < 20000, `seed ${seed} 무한 루프`);

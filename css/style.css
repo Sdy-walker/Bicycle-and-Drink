@@ -645,3 +645,47 @@ button.card.is-dimmed { filter: saturate(0.4) brightness(0.72); }
 .timer:empty { display: none; }
 .timer.is-low { color: #fff; background: var(--bad); border-color: transparent; }
 .hand.is-waiting .card { filter: saturate(0.55) brightness(0.8); }
+
+/* ───────── 특수 카드 해제 · 자동 버리기 (v1.2.0) ───────── */
+
+/* 해제 카드: 초록 테이프 */
+.card--special.card--restore { --special: #4fe0b0; }
+
+.slot.is-legal.is-preview-unblock { border-color: var(--good); }
+.is-preview-unblock .slot__preview { background: var(--good); color: #052417; }
+/* 막힌 칸에 해제 카드를 놓을 수 있을 때: 봉쇄 표시를 걷어 내고 칸을 보여준다 */
+.slot.is-blocked.is-legal > :not(.slot__blocked) { opacity: 1; filter: none; }
+.slot.is-blocked.is-legal .slot__blocked { background: rgb(14 16 32 / 0.25); align-items: start; padding-top: 52px; pointer-events: none; }
+.slot.is-blocked.is-legal .slot__blocked span { opacity: 0.75; text-decoration: line-through; }
+.is-flash-unblock { border-color: var(--good); box-shadow: 0 0 34px rgb(53 211 154 / 0.5); }
+.is-flash-unblock .slot__stamp { color: var(--good); text-shadow: 0 0 22px var(--good); font-size: clamp(1.4rem, 4.6vw, 2rem); }
+
+/* 자동 버리기 스위치: "○○ 차례" 오른쪽 아래 */
+.autotoggle {
+  justify-self: end; align-self: end;
+  display: inline-flex; align-items: center; gap: 8px;
+  margin-top: 4px; padding: 5px 10px 5px 6px;
+  border-radius: 999px; border: 1px solid var(--line);
+  background: rgb(0 0 0 / 0.2);
+  font-size: 0.82rem; color: var(--muted);
+  cursor: pointer; user-select: none;
+}
+.autotoggle:hover { color: var(--text); border-color: #4c548c; }
+.autotoggle.is-relevant { border-color: rgb(255 210 63 / 0.55); color: var(--text); }
+.autotoggle input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.autotoggle__track {
+  position: relative; flex: none; width: 34px; height: 20px; border-radius: 999px;
+  background: var(--surface-2); border: 1px solid var(--line);
+  transition: background 0.15s, border-color 0.15s;
+}
+.autotoggle__track::after {
+  content: ''; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%;
+  background: var(--muted); transition: transform 0.15s, background 0.15s;
+}
+.autotoggle input:checked + .autotoggle__track { background: rgb(53 211 154 / 0.25); border-color: var(--good); }
+.autotoggle input:checked + .autotoggle__track::after { transform: translateX(14px); background: var(--good); }
+.autotoggle input:focus-visible + .autotoggle__track { outline: 3px solid var(--amber); outline-offset: 2px; }
+.tray__msg { align-self: stretch; align-content: start; }
+@media (max-width: 559px) {
+  .autotoggle { grid-column: 1 / -1; margin-top: 2px; }
+}
